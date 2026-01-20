@@ -1,0 +1,878 @@
+# This script is for demonstration purposes only
+
+# Set directory path
+ref="/mnt/c/GATK/index_files/hg38.fa"
+known_sites="/mnt/c/GATK/index_files/Homo_sapiens_assembly38.dbsnp138.vcf"
+aligned_reads="/mnt/c/GATK/aligned_reads"
+reads="/mnt/c/GATK/reads"
+results="/mnt/c/GATK/results"
+data="/mnt/c/GATK/data"
+gatk_path=/mnt/c/GATK/gatk
+project_dir=/mnt/c/GATK/somatic_mutect2
+mutect2_supporting_files="/mnt/c/GATK/index_files/mutect2_supporting_files"
+
+############## Prep files (TO BE GENERATED ONLY ONCE) ###############
+
+# download reference files
+wget https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.fa.gz
+gunzip ~/Desktop/demo/supporting_files/hg38/hg38.fa.gz
+
+# index ref - .fai file before running haplotype caller
+samtools faidx hg38.fa
+
+# ref dict - .dict file before running haplotype caller
+gatk CreateSequenceDictionary R=~/mnt/c/GATK/index_files/hg38.fa O=~/mnt/c/GATK/index_files/hg38.dict
+
+# download known sites files for BQSR from GATK resource bundle
+wget -P ~/Desktop/demo/supporting_files/hg38/ https://storage.googleapis.com/genomics-public-data/resources/broad/hg38/v0/Homo_sapiens_assembly38.dbsnp138.vcf
+wget -P ~/Desktop/demo/supporting_files/hg38/ https://storage.googleapis.com/genomics-public-data/resources/broad/hg38/v0/Homo_sapiens_assembly38.dbsnp138.vcf.idx
+
+######### Mutect2 files (TO BE DOWNLOADED ONLY ONCE) #####################
+
+#mutect2_supporting_files (Folder)
+# gnomAD
+wget https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/somatic-hg38/af-only-gnomad.hg38.vcf.gz 
+wget https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/somatic-hg38/af-only-gnomad.hg38.vcf.gz.tbi 
+
+# PoN
+wget https://storage.googleapis.com/gatk-best-practices/somatic-hg38/1000g_pon.hg38.vcf.gz 
+wget https://storage.googleapis.com/gatk-best-practices/somatic-hg38/1000g_pon.hg38.vcf.gz.tbi 
+
+# to create your own panel of normals: 
+https://gatk.broadinstitute.org/hc/en-us/articles/360037058172-CreateSomaticPanelOfNormals-BETA 
+
+# intervals list
+wget https://storage.googleapis.com/gcp-public-data--broad references/hg38/v0/exome_calling_regions.v1.1.interval_list 
+
+# Common variants for contamination estimation
+wget https://storage.googleapis.com/gatk-best-practices/somatic-hg38/small_exac_common_3.hg38.vcf.gz
+wget https://storage.googleapis.com/gatk-best-practices/somatic-hg38/small_exac_common_3.hg38.vcf.gz.tbi
+ 
+# --------------------------------------------------
+# Matched Tumor–Normal Somatic Variant Analysis
+# --------------------------------------------------
+# • Gold standard approach for somatic mutation detection in WGS data
+# • Compares tumor sample directly with matched normal tissue from the same patient
+# • Removes patient-specific germline variants → maximizes specificity
+# • Enables detection of low–allele-frequency somatic mutations (~5–30%)
+# • Accounts for tumor purity, clonal heterogeneity, and copy-number variation
+# • Improves artifact detection under identical processing conditions
+#
+# • GATK Mutect2 is optimized for somatic variant calling:
+#   - Sensitive detection of low-frequency variants (~5% AF)
+#   - Advanced statistical modeling to separate true variants from noise
+#   - Multiple filtering layers for high-confidence, clinically reliable calls
+# --------------------------------------------------
+# --------------------------------------------------
+# When to Use Matched Tumor–Normal Analysis
+# --------------------------------------------------
+# Best suited for:
+# • Clinical somatic mutation detection requiring high specificity
+# • Research studies with matched normal tissue available
+# • Publication-quality somatic variant calling
+# • Precision medicine and translational oncology applications
+#
+# Consider alternative strategies when:
+# • Matched normal samples are unavailable (e.g., archival samples; see Part 2B)
+# • Large population-scale studies are constrained by cost
+# • Tumor purity is very low (<20% tumor content), reducing sensitivity
+# --------------------------------------------------
+#
+# --------------------------------------------------
+# Expected Results and Interpretation
+# --------------------------------------------------
+# Typical output for high-quality matched samples:
+# • Raw Mutect2 calls: ~10,000–100,000 variants
+# • After standard filtering: ~100–10,000 variants
+# • High-confidence somatic variants: ~50–1,000 variants
+#
+# Key quality indicators:
+# • Estimated cross-sample contamination <2%
+# • >80% of variants pass Mutect2 and downstream quality filters
+# • Transition/Transversion (Ti/Tv) ratio ~2–3 for SNVs
+# --------------------------------------------------
+
+# -----------------------
+# Step 0: Download tumor & normal reads
+# -----------------------
+# Normal (N-D, duodenal tissue) and Tumor (T, PDAC cell line)
+
+# N-D (Normal Duodenal tissue)
+wget https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data_somatic/HG008/Liss_lab/NYGC_Illumina-WGS_20231023/HG008-N-D_CGGACAAC-AATCCGGA_H3LLJDSXC_L001_001.R1.fastq.gz ../reads/
+wget https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data_somatic/HG008/Liss_lab/NYGC_Illumina-WGS_20231023/HG008-N-D_CGGACAAC-AATCCGGA_H3LLJDSXC_L001_001.R2.fastq.gz ../reads/
+
+# T (Pancreatic Ductal Adenocarcinoma Cell Line (PDAC))
+wget https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data_somatic/HG008/Liss_lab/NYGC_Illumina-WGS_20231023/HG008-T_TTCCTGTT-AAGATACT_HJVY2DSX7_L001_001.R1.fastq.gz ../reads/
+wget https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data_somatic/HG008/Liss_lab/NYGC_Illumina-WGS_20231023/HG008-T_TTCCTGTT-AAGATACT_HJVY2DSX7_L001_001.R2.fastq.gz ../reads/
+
+# -----------------------
+# Step 1: Subset reads (for demo only)
+# -----------------------
+
+# Extract 1 million reads for quick testing
+cd ../reads/
+seqtk sample -s100 HG008-N-D_CGGACAAC-AATCCGGA_H3LLJDSXC_L001_001.R1.fastq.gz 1000000 > HG008-N-D_CGGACAAC-AATCCGGA_subset_H3LLJDSXC_L001_001.R1.fastq.gz
+seqtk sample -s100 HG008-N-D_CGGACAAC-AATCCGGA_H3LLJDSXC_L001_001.R2.fastq.gz 1000000 > HG008-N-D_CGGACAAC-AATCCGGA_subset_H3LLJDSXC_L001_001.R2.fastq.gz
+seqtk sample -s100 HG008-T_TTCCTGTT-AAGATACT_HJVY2DSX7_L001_001.R1.fastq.gz 1000000 > HG008-T_TTCCTGTT-AAGATACT_subset_HJVY2DSX7_L001_001.R1.fastq.gz
+seqtk sample -s100 HG008-T_TTCCTGTT-AAGATACT_HJVY2DSX7_L001_001.R2.fastq.gz 1000000 > HG008-T_TTCCTGTT-AAGATACT_subset_HJVY2DSX7_L001_001.R2.fastq.gz
+
+# -------------------
+# STEP 2: QC - Run fastqc 
+# -------------------
+fastqc ${reads}/HG008-N-D_CGGACAAC-AATCCGGA_subset_H3LLJDSXC_L001_001.R1.fastq.gz -o ${reads}/
+fastqc ${reads}/HG008-N-D_CGGACAAC-AATCCGGA_subset_H3LLJDSXC_L001_001.R2.fastq.gz -o ${reads}/
+
+# --------------------------------------
+# STEP 3: Map to reference using BWA-MEM
+# --------------------------------------
+
+# BWA index reference 
+bwa index ${ref}
+
+# BWA alignment
+bwa mem -t 4 -R "@RG\tID:HG008-N-D\tPL:ILLUMINA\tSM:HG008-N-D" ${ref} ${reads}/HG008-N-D_CGGACAAC-AATCCGGA_subset_H3LLJDSXC_L001_001.R1.fastq.gz ${reads}/HG008-N-D_CGGACAAC-AATCCGGA_subset_H3LLJDSXC_L001_001.R2.fastq.gz > ${aligned_reads}/HG008-N-D.paired.sam
+bwa mem -t 4 -R "@RG\tID:HG008-T\tPL:ILLUMINA\tSM:HG008-T" ${ref} ${reads}/HG008-T_TTCCTGTT-AAGATACT_subset_HJVY2DSX7_L001_001.R1.fastq.gz ${reads}/HG008-T_TTCCTGTT-AAGATACT_subset_HJVY2DSX7_L001_001.R2.fastq.gz > ${aligned_reads}/HG008-T.paired.sam
+
+cd aligned_reads
+samtools view -bS HG008-T.paired.sam | samtools sort -o HG008-T.sorted.bam
+samtools index HG008-T.sorted.bam
+
+samtools view -bS HG008-N-D.paired.sam | samtools sort -o HG008-N-D.sorted.bam
+samtools index HG008-N-D.sorted.bam
+cd ..
+# -----------------------------------------
+# STEP 4: Mark Duplicates and Sort - GATK4
+# -----------------------------------------
+gatk MarkDuplicatesSpark -I ${aligned_reads}/HG008-T.sorted.bam -O ${aligned_reads}/HG008-T_sorted_dedup_reads.bam
+gatk MarkDuplicatesSpark -I ${aligned_reads}/HG008-N-D.sorted.bam -O ${aligned_reads}/HG008-N-D_sorted_dedup_reads.bam
+
+
+# ----------------------------------
+# STEP 5: Base quality recalibration
+# ----------------------------------
+         
+#Build the model
+gatk BaseRecalibrator -I ${aligned_reads}/HG008-N-D_sorted_dedup_reads.bam -R ${ref} --known-sites ${known_sites} -O ${aligned_reads}/HG008-N-D_recal_data.table
+gatk BaseRecalibrator -I ${aligned_reads}/HG008-T_sorted_dedup_reads.bam -R ${ref} --known-sites ${known_sites} -O ${aligned_reads}/HG008-T_recal_data.table
+         
+#Apply the model to adjust the base quality scores
+gatk ApplyBQSR -I ${aligned_reads}/HG008-N-D_sorted_dedup_reads.bam -R ${ref} --bqsr-recal-file ${aligned_reads}/HG008-N-D_recal_data.table -O ${aligned_reads}/HG008-N-D_sorted_dedup_bqsr_reads.bam 
+gatk ApplyBQSR -I ${aligned_reads}/HG008-T_sorted_dedup_reads.bam -R ${ref} --bqsr-recal-file ${aligned_reads}/HG008-T_recal_data.table -O ${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam 
+
+samtools index HG008-T_sorted_dedup_bqsr_reads.bam
+samtools index HG008-N-D_sorted_dedup_bqsr_reads.bam
+
+# -----------------------------------------------
+# STEP 6: Collect Alignment & Insert Size Metrics
+# -----------------------------------------------
+gatk/gatk CollectAlignmentSummaryMetrics R=${ref} I=${aligned_reads}/HG008-N-D_sorted_dedup_bqsr_reads.bam  O=${aligned_reads}/HG008-N-D_alignment_metrics.txt
+gatk/gatk CollectInsertSizeMetrics INPUT=${aligned_reads}/HG008-N-D_sorted_dedup_bqsr_reads.bam OUTPUT=${aligned_reads}/HG008-N-D_insert_size_metrics.txt HISTOGRAM_FILE=${aligned_reads}/HG008-N-D_insert_size_histogram.pdf
+
+gatk CollectAlignmentSummaryMetrics R=${ref} I=${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam  O=${aligned_reads}/HG008-T_alignment_metrics.txt
+gatk CollectInsertSizeMetrics INPUT=${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam OUTPUT=${aligned_reads}/HG008-T_insert_size_metrics.txt HISTOGRAM_FILE=${aligned_reads}/HG008-T_insert_size_histogram.pdf
+
+# -----------------------
+# Step 7: Mutect2 – Somatic Variant Calling (https://gatk.broadinstitute.org/hc/en-us/articles/360035531132--How-to-Call-somatic-mutations-using-GATK4-Mutect2)
+# -----------------------
+gatk Mutect2 -R ${ref} \
+    -I ${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam \
+    -I ${aligned_reads}/HG008-N-D_sorted_dedup_bqsr_reads.bam \
+    -tumor HG008-T \
+    -normal HG008-N-D \
+    --germline-resource ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    --panel-of-normals ${mutect2_supporting_files}/1000g_pon.hg38.vcf.gz \
+    -O ${results}/HG008_somatic_variants_mutect2.vcf.gz \
+    --f1r2-tar-gz ${results}/HG008_f1r2.tar.gz
+
+# ----------------------------------------------
+# STEP 8: Estimate cross-sample contamination
+# ----------------------------------------------
+
+# GetPileupSummaries
+# Summarizes counts of reads that support reference, alternate, and other alleles for given sites. Results are used with CalculateContamination.
+# Intervals: wget https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/exome_calling_regions.v1.1.interval_list
+
+# tumor
+gatk GetPileupSummaries \
+    --java-options '-Xmx50G' --tmp-dir ${project_dir}/tmp/ \
+    -I ${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam \
+    -V ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    -L ${mutect2_supporting_files}/exome_calling_regions.v1.1.interval_list \
+    -O ${results}/HG008_T_getpileupsummaries.table
+
+# normal
+gatk GetPileupSummaries \
+    --java-options '-Xmx50G' --tmp-dir ${project_dir}/tmp/ \
+    -I ${aligned_reads}/HG008-N-D_sorted_dedup_bqsr_reads.bam  \
+    -V ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    -L ${mutect2_supporting_files}/exome_calling_regions.v1.1.interval_list \
+    -O ${results}/HG008-N-D_getpileupsummaries.table
+
+# Calculate contamination
+gatk CalculateContamination \
+    -I ${results}/HG008_T_getpileupsummaries.table \
+    -matched ${results}/HG008-N-D_getpileupsummaries.table \
+    -O ${results}/HG008_pair_calculatecontamination.table 
+
+# ----------------------------------------------
+# STEP 9: Estimate read orientation artifacts
+# ----------------------------------------------
+
+# read orientation
+gatk LearnReadOrientationModel \
+    -I ${results}/HG008_f1r2.tar.gz \
+    -O ${results}/read-orientation-model.tar.gz
+
+# ----------------------------------------------
+# STEP 10: Filter Variants Called By Mutect2
+# ----------------------------------------------
+gatk FilterMutectCalls \
+        -V ${results}/HG008_somatic_variants_mutect2.vcf.gz \
+        -R ${ref} \
+        --contamination-table ${results}/HG008_pair_calculatecontamination.table \
+        --ob-priors ${results}/read-orientation-model.tar.gz \
+        -O ${results}/HG008_somatic_variants_filtered_mutect2.vcf
+
+# -----------------------------------------------
+# STEP 11: Filter Variants Called By Mutect2 + High-confidence filtering
+# -----------------------------------------------
+
+echo "Filtering Mutect2 calls and applying high-confidence filters..."
+
+# Filter to PASS variants from FilterMutectCalls
+bcftools view -f PASS \
+    ${results}/HG008_somatic_variants_filtered_mutect2.vcf \
+    -Oz \
+    -o ${results}/HG008_somatic_variants_pass.vcf.gz
+
+# Index PASS variants
+bcftools index -t ${results}/HG008_somatic_variants_pass.vcf.gz
+
+# Apply stringent quality filters for high-confidence somatic calls
+bcftools filter \
+    -i 'FORMAT/AF[0] >= 0.05 && FORMAT/DP[0] >= 10 && INFO/TLOD >= 6.3 && (FORMAT/AF[1] <= 0.03 || FORMAT/AF[1] == ".")' \
+    ${results}/HG008_somatic_variants_pass.vcf.gz \
+    -Oz \
+    -o ${results}/HG008_somatic_variants_high_confidence.vcf.gz
+
+# Index final high-confidence VCF
+bcftools index -t ${results}/HG008_somatic_variants_high_confidence.vcf.gz
+
+# Generate filtering cascade statistics
+raw_count=$(bcftools view -H ${results}/HG008_somatic_variants_mutect2.vcf.gz | wc -l)
+pass_count=$(bcftools view -H ${results}/HG008_somatic_variants_pass.vcf.gz | wc -l)
+hc_count=$(bcftools view -H ${results}/HG008_somatic_variants_high_confidence.vcf.gz | wc -l)
+
+echo ""
+echo "Mutect2 filtering cascade results:"
+echo "  Raw Mutect2 calls: $raw_count"
+echo "  FilterMutectCalls PASS: $pass_count"
+echo "  High-confidence calls: $hc_count"
+echo "  Final success rate: $(echo "scale=2; if($raw_count>0) $hc_count * 100 / $raw_count else 0" | bc)%"
+echo "✓ High-confidence filtering complete"
+
+
+# ----------------------------------------------
+# STEP 12: Annotate Variants - Funcotator
+# ----------------------------------------------
+gatk Funcotator \
+    --variant ${results}/HG008_somatic_variants_high_confidence.vcf.gz \
+    --reference ${ref} \
+    --ref-version hg38 \
+    --data-sources-path /home/prithasaha/funcotator_dataSources.v1.7.20200521S \ 
+    --output ${results}/HG008_somatic_variants_high_confidence_annotated.vcf \
+    --output-file-format VCF
+
+
+# ----------------------------------------------
+# STEP 13: Convert Annotated VCF to Human-Readable Table
+# ----------------------------------------------
+
+echo "Converting annotated VCF to human-readable table..."
+
+# Create output directory for tables
+mkdir -p ${results}/tables
+
+# Use GATK's VariantsToTable for comprehensive somatic variant extraction
+gatk VariantsToTable \
+    -V ${results}/HG008_somatic_variants_high_confidence_annotated.vcf \
+    -F CHROM -F POS -F ID -F REF -F ALT -F QUAL -F FILTER \
+    -F TLOD -F NLOD -F ECNT \
+    -GF GT -GF AD -GF AF -GF DP \
+    -O ${results}/tables/HG008_somatic_variants_high_confidence_table.tsv
+
+echo "✓ Human-readable table created: ${results}/tables/HG008_somatic_variants_high_confidence_table.tsv"
+
+
+#####Unmatched Sample Mutation Calling Strategies#####
+# --------------------------------------------------
+# Real-World Somatic Mutation Calling Challenges
+# --------------------------------------------------
+# • In real-world sequencing studies, matched tumor–normal samples are often unavailable
+# • Many practical scenarios require alternative strategies for somatic variant calling
+#
+# Common unmatched-sample scenarios:
+# • Clinical archives with historical tumor samples lacking matched normal tissue
+# • Large population studies where matched normals are cost-prohibitive
+# • Limited tissue availability preventing normal sample collection
+# • Research datasets with existing unmatched sample combinations
+#
+# Why unmatched-sample analysis matters:
+# • ~90% of archival tumor samples lack matched normal controls
+# • Population-scale studies frequently rely on shared normal references
+# • Cost constraints strongly influence experimental design
+# • Some clinical applications require tumor-only mutation calling
+#
+# Somatic variant calling strategies covered in this section:
+# • Pooled normal approach – combining multiple normal samples into a “super normal”
+# • Custom panel of normals (PoN) – study-specific artifact identification and removal
+# • Tumor-only analysis – somatic calling without any normal control
+# --------------------------------------------------
+
+#-----------------------------------------------
+#-----------------------------------------------
+#Strategy 1: Pooled Normal Approach
+#-----------------------------------------------
+#-----------------------------------------------
+
+#Best for: 5-20 tumor samples with 3-10 available normal samples
+#Example: 10 tumor samples with 5 normal samples from different patients
+
+##Understanding the Pooled Normal Concept##
+#The pooled normal approach creates a “super normal” by combining multiple normal samples. 
+#This strategy provides several advantages over individual normal samples:
+
+#Higher coverage depth from combined reads
+#Better germline variant representation across the population
+#Reduced single-sample bias from any individual normal
+#Consistent reference for all tumor comparisons
+
+#-----------------------------------------------
+# STEP 1: Prepare environment for pooled normal analysis
+#-----------------------------------------------
+
+# Activate the environment
+conda activate wgs_analysis
+
+# Create directory for pooled normal analysis
+mkdir -p pooled_normal_analysis
+cd pooled_normal_analysis
+
+# Create subdirectories
+mkdir -p {input_data,pooled_bam,raw_calls,filtered_calls,contamination,converted_tables,maf_files}
+ 
+echo "Pooled normal analysis environment ready!"
+
+
+#-----------------------------------------------
+# STEP 2: Create pooled normal BAM file
+#-----------------------------------------------
+# List available normal samples (adjust based on your available samples)
+# For this example, we'll use normal1 and normal2
+INPUT_DIR="~/pooled_normal_analysis/input_data"
+ 
+# Merge normal BAM files using samtools
+samtools merge \
+    -@ 8 \                                    # Use 8 threads for faster processing
+    pooled_bam/pooled_normal.bam \           # Output pooled BAM
+    ${INPUT_DIR}/HG008-N-D_sorted_dedup_bqsr_reads.bam \
+    ${INPUT_DIR}/HG009-N-D_sorted_dedup_bqsr_reads.bam
+ 
+# Index the pooled normal BAM
+samtools index pooled_bam/pooled_normal.bam
+ 
+echo "Pooled normal BAM created successfully!"
+
+#-----------------------------------------------
+# STEP 3: Run Mutect2 using pooled normal as control
+#-----------------------------------------------
+ 
+gatk Mutect2 -R ${ref} \
+    -I ${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam \
+    -I pooled_bam/pooled_normal.bam \
+    -tumor HG008-T \
+    -normal pooled_normal.bam \
+    --germline-resource ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    --panel-of-normals ${mutect2_supporting_files}/1000g_pon.hg38.vcf.gz \
+	--f1r2-tar-gz ${results}/HG008_f1r2.tar.gz \
+    -O ${results}/HG008_pooled_somatic_variants_mutect2.vcf.gz \
+    --native-pair-hmm-threads 8 \
+	--max-reads-per-alignment-start 50
+ 
+echo "Mutect2 with pooled normal complete!"
+
+# ----------------------------------------------
+# STEP 4: Apply filtering optimized for pooled normal approach
+# ----------------------------------------------
+
+# GetPileupSummaries
+# Summarizes counts of reads that support reference, alternate, and other alleles for given sites. Results are used with CalculateContamination.
+# Intervals: wget https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/exome_calling_regions.v1.1.interval_list
+
+# tumor
+gatk GetPileupSummaries \
+    --java-options '-Xmx50G' --tmp-dir ${project_dir}/tmp/ \
+    -I ${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam \
+    -V ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    -L ${mutect2_supporting_files}/exome_calling_regions.v1.1.interval_list \
+    -O ${results}/HG008_T_getpileupsummaries.table
+
+# normal
+gatk GetPileupSummaries \
+    --java-options '-Xmx50G' --tmp-dir ${project_dir}/tmp/ \
+    -I pooled_bam/pooled_normal.bam  \
+    -V ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    -L ${mutect2_supporting_files}/exome_calling_regions.v1.1.interval_list \
+    -O ${results}/pooled_HG008-N-D_getpileupsummaries.table
+
+# Calculate contamination
+gatk CalculateContamination \
+    -I ${results}/HG008_T_getpileupsummaries.table \
+    -matched ${results}/pooled_HG008-N-D_getpileupsummaries.table \
+    -O ${results}/pooled_HG008_pair_calculatecontamination.table 
+
+# ----------------------------------------------
+# STEP 9: Estimate read orientation artifacts
+# ----------------------------------------------
+
+# read orientation
+gatk LearnReadOrientationModel \
+    -I ${results}/HG008_f1r2.tar.gz \
+    -O ${results}/pooled_read-orientation-model.tar.gz
+
+# ----------------------------------------------
+# STEP 10: Filter Variants Called By Mutect2
+# ----------------------------------------------
+gatk FilterMutectCalls \
+        -V ${results}/HG008_pooled_somatic_variants_mutect2.vcf.gz \
+        -R ${ref} \
+        --contamination-table ${results}/pooled_HG008_pair_calculatecontamination.table \
+        --ob-priors ${results}/tumor1_pooled_orientation_modelread-orientation-model.tar.gz \
+        -O ${results}/pooled_HG008_somatic_variants_filtered_mutect2.vcf
+
+# -----------------------------------------------
+# STEP 11: Filter Variants Called By Mutect2 + High-confidence filtering
+# -----------------------------------------------
+echo "Filtering Mutect2 calls and applying high-confidence filters..."
+
+# Filter to PASS variants from FilterMutectCalls
+bcftools view -f PASS \
+    ${results}/pooled_HG008_somatic_variants_filtered_mutect2.vcf \
+    -Oz \
+    -o ${results}/pooled_HG008_somatic_variants_pass.vcf.gz
+
+# Index PASS variants
+bcftools index -t ${results}/pooled_HG008_somatic_variants_pass.vcf.gz
+
+# Apply moderate quality filters (less stringent than matched pairs)
+# Pooled normals provide good but not perfect germline filtering
+bcftools filter \
+    -i 'FORMAT/AF[0:0] >= 0.06 && FORMAT/DP[0:0] >= 12 && INFO/TLOD >= 6.3 && (FORMAT/AF[0:1] <= 0.03 || FORMAT/AF[0:1] == ".")' \
+    ${results}/pooled_HG008_somatic_variants_pass.vcf.gz \
+    -Oz \
+    -o ${results}/pooled_HG008_somatic_variants_high_confidence.vcf.gz
+
+# Index final high-confidence VCF
+bcftools index -t ${results}/pooled_HG008_somatic_variants_high_confidence.vcf.gz
+
+# Generate final statistics
+hc_variants=$(bcftools view -H results/pooled_HG008_somatic_variants_high_confidence.vcf.gz | wc -l)
+echo "High-confidence variants with pooled normal: $hc_variants"
+
+
+#-----------------------------------------------
+#-----------------------------------------------
+#Strategy 2: Custom Panel of Normals Approach
+#-----------------------------------------------
+#-----------------------------------------------
+
+#Best for: Studies with 10+ normal samples available
+#Goal: Maximum technical artifact removal using study-specific patterns
+
+###Understanding Panel of Normals###
+#A Panel of Normals (PON) is a database of technical artifacts observed across many normal samples. 
+
+##Creating a custom PON from your study samples helps remove study-specific artifacts including:
+#Systematic sequencing errors that appear across samples
+#Mapping artifacts in repetitive genomic regions
+#PCR amplification biases from library preparation
+#Platform-specific errors from sequencing technology
+
+##Creating Custom Panel of Normals
+#The process involves running Mutect2 in tumor-only mode on normal samples to catalog all variants (including artifacts), then combining these into a comprehensive artifact database.
+
+
+#-----------------------------------------------
+# STEP 1: Create custom Panel of Normals from available samples
+#-----------------------------------------------
+
+# Activate the environment
+conda activate wgs_analysis
+
+# Create directory for custom PON analysis
+mkdir -p custom_pon_analysis
+cd custom_pon_analysis
+mkdir -p {input_data, pon_creation,raw_calls,filtered_calls,converted_tables}
+
+cd input_data
+mv HG008-N-D_sorted_dedup_bqsr_reads.bam normal1_recalibrated.bam #normal1_recalibrated.bam
+mv HG009-N-D_sorted_dedup_bqsr_reads.bam normal2_recalibrated.bam  ##normal2_recalibrated.bam
+mv HG008-T_sorted_dedup_bqsr_reads.bam tumor1_recalibrated.bam 
+#-------------------------------------------------------------------
+# STEP 2: Run Mutect2 in tumor-only mode on each normal sample
+#-------------------------------------------------------------------
+
+for normal in HG008-N-D HG009-N-D; do
+    echo "Processing ${normal} for PON..."
+ 
+# Run Mutect2 in tumor-only mode on normal sample
+    gatk Mutect2 \
+        -R $ref \
+        -I ${aligned_reads}/_recalibrated.bam \    #normal only
+        --max-mnp-distance 0 \              # Disable complex variant calling
+        -O pon_creation/_for_pon.vcf.gz
+ 
+    echo "processed for PON"
+done
+ 
+#Create the Panel of Normals database
+gatk CreateSomaticPanelOfNormals \
+    -vcfs pon_creation/normal1_for_pon.vcf.gz \    # Normal sample 1
+    -vcfs pon_creation/normal2_for_pon.vcf.gz \    # Normal sample 2
+    -O pon_creation/custom_pon.vcf.gz              # Output custom PON
+ 
+echo "Custom Panel of Normals created!"
+ 
+# Display PON statistics
+pon_sites=$(bcftools view -H pon_creation/custom_pon.vcf.gz | wc -l)
+echo "Custom PON contains $pon_sites artifact sites"
+ 
+# Note: In production, use 40+ normals for effective PON
+echo "Note: This PON uses only 2 normals (demo). Production PONs need 40+ samples."
+
+
+#-----------------------------------------------
+# STEP 3: Run tumor-only analysis with custom PON
+#-----------------------------------------------
+ 
+gatk Mutect2 -R ${ref} \
+    -I ${aligned_reads}/tumor1_recalibrated.bam \         # Tumor sample only
+    -tumor tumor1 \                           #Tumor sample name
+    --germline-resource ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    --panel-of-normals pon_creation/custom_pon.vcf.gz \
+	--f1r2-tar-gz ${results}/tumor1_custom_pon_f1r2.tar.gz \
+    -O ${results}/tumor1_custom_pon_raw.vcf.gz \
+    --native-pair-hmm-threads 8 
+ 
+echo "Tumor-only calling with custom PON complete!"
+
+# Generate statistics
+custom_pon_variants=$(bcftools view -H raw_calls/tumor1_custom_pon_raw.vcf.gz | wc -l)
+echo "Raw variants with custom PON: $custom_pon_variants"
+
+#----------------------------------------------
+# STEP 4: Apply filtering optimized for pooled normal approach
+#----------------------------------------------
+
+# GetPileupSummaries
+# Summarizes counts of reads that support reference, alternate, and other alleles for given sites. Results are used with CalculateContamination.
+# Intervals: wget https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/exome_calling_regions.v1.1.interval_list
+
+# tumor
+gatk GetPileupSummaries \
+    --java-options '-Xmx50G' --tmp-dir ${project_dir}/tmp/ \
+    -I ${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam \
+    -V ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    -L ${mutect2_supporting_files}/exome_calling_regions.v1.1.interval_list \
+    -O ${results}/tumor1_custom_pon_pileups.table
+
+
+# Calculate contamination
+gatk CalculateContamination \
+    -I ${results}/tumor1_custom_pon_pileups.table \
+    -O ${results}/tumor1_custom_pon_contamination.table
+
+# ----------------------------------------------
+# STEP 9: Estimate read orientation artifacts
+# ----------------------------------------------
+
+# read orientation
+gatk LearnReadOrientationModel \
+    -I ${results}/HG008_f1r2.tar.gz \
+    -O ${results}/tumor1_custom_pon_orientation_model.tar.gz
+
+# ----------------------------------------------
+# STEP 10: Filter Variants Called By Mutect2
+# ----------------------------------------------
+gatk FilterMutectCalls \
+        -V ${results}/tumor1_custom_pon_raw.vcf.gz \
+        -R ${ref} \
+        --contamination-table ${results}/tumor1_custom_pon_contamination.table \
+        --ob-priors ${results}/tumor1_custom_pon_orientation_model.tar.gz \
+        -O ${results}/tumor1_custom_pon_filtered.vcf.gz
+
+# -----------------------------------------------
+# STEP 11: Filter Variants Called By Mutect2 + High-confidence filtering
+# -----------------------------------------------
+echo "Filtering Mutect2 calls and applying high-confidence filters..."
+
+# Filter to PASS variants from FilterMutectCalls
+bcftools view -f PASS \
+    ${results}/tumor1_custom_pon_filtered.vcf.gz \
+    -Oz \
+    -o ${results}/tumor1_custom_pon_pass.vcf.gz
+
+# Index PASS variants
+bcftools index -t ${results}/pooled_HG008_somatic_variants_pass.vcf.gz
+
+# Apply standard quality filters (custom PON provides good artifact removal)
+bcftools filter \
+    -i 'FORMAT/AF[0:0] >= 0.05 && FORMAT/DP[0:0] >= 10 && INFO/TLOD >= 6.3' \
+    ${results}/tumor1_custom_pon_filtered.vcf.gz \
+    -Oz \
+    -o ${results}/tumor1_custom_pon_high_confidence.vcf.gz
+
+# Index final high-confidence VCF
+bcftools index -t ${results}/tumor1_custom_pon_high_confidence.vcf.gz
+
+# Generate final statistics
+hc_variants=$(bcftools view -H results/tumor1_custom_pon_high_confidence.vcf.gz | wc -l)
+echo "High-confidence variants with pooled normal: $hc_variants"
+echo "High-confidence variants with custom PON: $custom_pon_hc"
+
+
+#-----------------------------------------------
+#-----------------------------------------------
+#Strategy 3: Tumor-Only Analysis
+#-----------------------------------------------
+#-----------------------------------------------
+
+#Best for: Archival samples with no available normal controls
+#Limitation: Higher false positive rate, requires aggressive filtering
+
+#When to Use Tumor-Only Analysis
+#This approach should be used judiciously, as it has the highest risk of false positives due to the inability to distinguish somatic mutations from germline variants directly.
+
+##Appropriate for:
+#Historical/archival samples
+#Rapid screening studies
+#Samples with no available normal tissue
+#Cost-constrained large population studies
+
+##Use with caution for:
+#Clinical decision-making
+#Low-frequency mutation detection
+#Publication-quality research requiring high specificity
+
+##Running Tumor-Only Analysis
+#Without any normal control, we rely heavily on population databases and Panel of Normals to filter germline variants and technical artifacts.
+
+#-----------------------------------------------
+# STEP 1: Conda Env.
+#-----------------------------------------------
+
+# Activate the environment
+conda activate wgs_analysis
+
+# Create directory for custom PON analysis
+mkdir -p custom_pon_analysis
+cd custom_pon_analysis
+mkdir -p {input_data, pon_creation,raw_calls,filtered_calls,converted_tables}
+
+cd input_data
+mv HG008-N-D_sorted_dedup_bqsr_reads.bam normal1_recalibrated.bam
+mv HG009-N-D_sorted_dedup_bqsr_reads.bam normal2_recalibrated.bam
+mv HG008-T_sorted_dedup_bqsr_reads.bam tumor1_recalibrated.bam              #tumor1_recalibrated.bam
+
+#-----------------------------------------------
+# STEP 2: Tumor-only analysis without normal controls
+#-----------------------------------------------
+ 
+gatk Mutect2 -R ${ref} \
+    -I ${aligned_reads}/tumor1_recalibrated.bam \         # Tumor sample only
+    -tumor tumor1 \                           #Tumor sample name
+    --germline-resource ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    --panel-of-normals pon_creation/custom_pon.vcf.gz \
+	--f1r2-tar-gz ${results}/tumor1_custom_pon_f1r2.tar.gz \
+    -O ${results}/tumor1_only_raw.vcf.gz \
+    --native-pair-hmm-threads 8 
+ 
+echo "Tumor-only calling with custom PON complete!"
+
+# Generate statistics
+custom_pon_variants=$(bcftools view -H raw_calls/tumor1_custom_pon_raw.vcf.gz | wc -l)
+echo "Raw variants with custom PON: $custom_pon_variants"
+
+#----------------------------------------------
+# STEP 4: Apply filtering optimized for pooled normal approach
+#----------------------------------------------
+
+# GetPileupSummaries
+# Summarizes counts of reads that support reference, alternate, and other alleles for given sites. Results are used with CalculateContamination.
+# Intervals: wget https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/exome_calling_regions.v1.1.interval_list
+
+# tumor
+gatk GetPileupSummaries \
+    --java-options '-Xmx50G' --tmp-dir ${project_dir}/tmp/ \
+    -I ${aligned_reads}/HG008-T_sorted_dedup_bqsr_reads.bam \
+    -V ${mutect2_supporting_files}/af-only-gnomad.hg38.vcf.gz \
+    -L ${mutect2_supporting_files}/exome_calling_regions.v1.1.interval_list \
+    -O ${results}/tumor1_only_pileups.table
+
+
+# Calculate contamination
+gatk CalculateContamination \
+    -I ${results}/tumor1_only_pileups.table \
+    -O ${results}/tumor1_only_contamination.table
+
+# ----------------------------------------------
+# STEP 9: Estimate read orientation artifacts
+# ----------------------------------------------
+
+# read orientation
+gatk LearnReadOrientationModel \
+    -I ${results}/HG008_f1r2.tar.gz \
+    -O ${results}/tumor1_only_orientation_model.tar.gz
+
+# ----------------------------------------------
+# STEP 10: Filter Variants Called By Mutect2
+# ----------------------------------------------
+gatk FilterMutectCalls \
+        -V ${results}/tumor1_only_raw.vcf.gz \
+        -R ${ref} \
+        --contamination-table ${results}/tumor1_only_contamination.table \
+        --ob-priors ${results}/tumor1_only_orientation_model.tar.gz \
+        -O ${results}/tumor1_only_filtered.vcf.gz
+
+# -----------------------------------------------
+# STEP 11: Filter Variants Called By Mutect2 + High-confidence filtering
+# -----------------------------------------------
+echo "Filtering Mutect2 calls and applying high-confidence filters..."
+
+# Filter to PASS variants from FilterMutectCalls
+bcftools view -f PASS \
+    ${results}/tumor1_only_filtered.vcf.gz \
+    -Oz \
+    -o ${results}/tumor1_only_pass.vcf.gz
+
+# Index PASS variants
+bcftools index -t ${results}/pooled_HG008_somatic_variants_pass.vcf.gz
+
+# Apply standard quality filters (custom PON provides good artifact removal)
+bcftools filter \
+    -i 'FORMAT/AF[0:0] >= 0.10 && FORMAT/DP[0:0] >= 20 && INFO/TLOD >= 10.0 && INFO/POPAF < 0.001' \
+    ${results}/tumor1_only_filtered.vcf.gz \
+    -Oz \
+    -o ${results}/tumor1_only_high_confidence.vcf.gz
+
+# Index final high-confidence VCF
+bcftools index -t ${results}/tumor1_only_high_confidence.vcf.gz
+
+echo "Aggressive filter criteria for tumor-only analysis:"
+echo "  Tumor AF ≥ 10% (high frequency threshold)"
+echo "  Tumor depth ≥ 20 reads (high confidence requirement)"
+echo "  TLOD ≥ 10.0 (very strong statistical evidence)"
+echo "  Population AF < 0.1% (aggressive germline filtering)"
+
+# Generate final statistics
+hc_variants=$(bcftools view -H results/tumor1_only_high_confidence.vcf.gz | wc -l)
+
+# --------------------------------------------------
+# NOTE: Base Quality Score Recalibration (BQSR) on Tumor Samples
+# --------------------------------------------------
+# BQSR on tumor samples is OPTIONAL and generally has minimal impact.
+# GATK Best Practices note that BQSR is most beneficial for:
+#   - Whole Genome Sequencing (WGS) data
+#   - High-coverage datasets
+#   - When high-quality known-sites resources are available
+#
+# In somatic variant calling workflows, BQSR is typically essential
+# for NORMAL samples, while its effect on TUMOR samples is often modest.
+# Including BQSR for tumor BAMs is not incorrect and will not invalidate
+# results, but may provide limited improvement.
+#
+# --------------------------------------------------
+# Quality Assessment and Validation Guidelines
+# --------------------------------------------------
+#
+# Expected high-confidence variant counts (WGS, hg38):
+# • Matched tumor–normal: ~500–5,000 somatic mutations
+# • Pooled normal: ~400–4,000 somatic mutations
+# • Custom Panel of Normals (PoN): ~800–8,000 somatic mutations
+# • Tumor-only: ~100–1,000 somatic mutations (after stringent filtering)
+#
+# --------------------------------------------------
+# Quality Control Red Flags
+# --------------------------------------------------
+# Monitor the following indicators of potential issues:
+# • Too few mutations (<100): possible over-filtering or low tumor purity
+# • Too many mutations (>10,000 in matched analysis): likely technical artifacts
+# • High contamination (>5%): sample cross-contamination or index hopping
+# • Low statistical support: median TLOD <10 suggests poor variant quality
+#
+# --------------------------------------------------
+# Key Quality Metrics
+# --------------------------------------------------
+# • Transition/Transversion (Ti/Tv) ratio: expected ~2.0–3.0 for SNVs
+# • Variant allele frequency (VAF) distribution: should reflect clonal structure
+# • Chromosomal distribution: roughly proportional to chromosome length
+#
+# --------------------------------------------------
+# Validation Strategy by Analysis Type
+# --------------------------------------------------
+#
+# Matched tumor–normal analysis:
+# • Validation rate: ~5–10% of called mutations
+# • Focus: clinically actionable variants and novel findings
+# • Methods: Sanger sequencing, digital PCR
+#
+# Pooled normal analysis:
+# • Validation rate: ~10–15% of called mutations
+# • Focus: low-frequency and recurrent mutations
+# • Methods: Sanger sequencing, targeted amplicon sequencing
+#
+# Custom Panel of Normals (PoN) analysis:
+# • Validation rate: ~15–20% of called mutations
+# • Focus: all clinical variants and suspicious patterns
+# • Methods: multiple orthogonal validation techniques
+#
+# Tumor-only analysis:
+# • Validation rate: ~25–50% of reported mutations
+# • Focus: all variants used for clinical interpretation
+# • Methods: comprehensive orthogonal validation panels
+#
+# --------------------------------------------------
+# Best Practices and Troubleshooting
+# --------------------------------------------------
+#
+# Strategy selection guidelines:
+# • Matched tumor–normal available → highest specificity (>95%)
+# • 3–10 normal samples → pooled normal approach (>90% specificity)
+# • ≥10 normal samples → custom PoN approach (>85% specificity)
+# • No normal samples → tumor-only analysis (moderate specificity, >70%)
+#
+# Common issues and recommended actions:
+#
+# Low mutation counts:
+# • Review filtering thresholds for the chosen strategy
+# • Verify tumor purity and DNA quality
+# • Consider tumor-type–specific mutation burden
+#
+# High false-positive rate:
+# • Increase filtering stringency
+# • Validate suspicious variants with orthogonal methods
+# • Build a study-specific Panel of Normals
+#
+# Inconsistent results across strategies:
+# • Expected due to sensitivity–specificity trade-offs
+# • Prioritize variants detected by multiple strategies
+# • Use matched tumor–normal results as the reference when available
+#
+# --------------------------------------------------
+# Computational Considerations
+# --------------------------------------------------
+# • Memory requirements: Tumor-only < Custom PoN < Pooled normal < Matched
+# • Processing time: generally comparable across strategies
+# • Storage requirements: plan for large intermediate BAM/VCF files and
+#   outputs from multiple analysis strategies
+# --------------------------------------------------
